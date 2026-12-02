@@ -262,3 +262,682 @@
       #map {
         height: 58vh;
       }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+        overflow: visible;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title-group">
+      <h1>RASSVET Орбіти та Проекції Зон Видимості</h1>
+      <p>Траєкторії, наземні зони видимості (0° / 5°) та кути Az / El для контрольних точок</p>
+    </div>
+    <div class="controls">
+      <button id="btnPlay" class="active">Пауза</button>
+      <button id="btnNow">Зараз</button>
+      <select id="speedSelect" title="Швидкість анімації">
+        <option value="1">1x (реальний час)</option>
+        <option value="15">15x</option>
+        <option value="60" selected>60x (1 хв / сек)</option>
+        <option value="300">300x (5 хв / сек)</option>
+        <option value="900">900x (15 хв / сек)</option>
+      </select>
+      <select id="obsSelect" title="Опорна точка спостереження">
+        <option value="Kyiv">Київ (50.45°N, 30.52°E)</option>
+        <option value="Dnipro">Дніпро (48.46°N, 35.05°E)</option>
+        <option value="Poltava">Полтава (49.59°N, 34.55°E)</option>
+        <option value="Kursk">Курщина (51.73°N, 36.19°E)</option>
+        <option value="Bryansk">Брянщина (53.25°N, 34.37°E)</option>
+        <option value="Voronezh">Воронеж (51.67°N, 39.18°E)</option>
+        <option value="Taganrog">Таганрог (47.24°N, 38.90°E)</option>
+      </select>
+    </div>
+  </header>
+
+  <div class="main-layout">
+    <div id="map"></div>
+
+    <aside class="sidebar">
+      <div class="card">
+        <h2>Час і перемотування</h2>
+        <div class="time-readout" id="timeReadout"></div>
+        <input type="range" id="timeSlider" min="-720" max="1440" value="0" step="1" />
+        <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--muted);">
+          <span>-12 год</span>
+          <span id="offsetLabel">0 хв від старту</span>
+          <span>+24 год</span>
+        </div>
+        <div class="btn-row">
+          <button id="btnStepBack">-10 хв</button>
+          <button id="btnStepFwd">+10 хв</button>
+          <button id="btnPreset2228">02.12 22:28</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Шари карти</h2>
+        <div class="checkbox-grid">
+          <label><input type="checkbox" id="chkTracks" checked /> Траєкторії (-45/+90 хв)</label>
+          <label><input type="checkbox" id="chkFoot0" checked /> Зона 0° (горизонт)</label>
+          <label><input type="checkbox" id="chkFoot5" checked /> Робоча зона 5°</label>
+          <label><input type="checkbox" id="chkPoints" checked /> Точки на карті</label>
+        </div>
+        <div class="btn-row">
+          <button id="btnAllSats">Усі супутники</button>
+          <button id="btnCore3">Трійка 57169/59779/68362</button>
+          <button id="btnClearSats">Зняти вибір</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Супутники (<span id="satCount">0</span>) — телеметрія для <span id="activeObsName">Київ</span></h2>
+        <div class="sat-list" id="satList"></div>
+      </div>
+
+      <div class="card">
+        <h2>TLE-дані (можна оновити вручну)</h2>
+        <textarea id="tleInput" spellcheck="false"></textarea>
+        <div class="btn-row">
+          <button id="btnApplyTle" class="active">Оновити TLE та перерахувати</button>
+          <button id="btnResetTle">Скинути вихідні</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="https://unpkg.com/satellite.js@5.0.0/dist/satellite.min.js"></script>
+  <script>
+    const INITIAL_TLE_TEXT = `RASSVET-3 1
+1 68360U 26061A   26336.29432962  .00002353  00000+0  10997-3 0  9996
+2 68360  82.2902 200.6118 0000951 114.9150 245.2183 15.19344249 39089
+RASSVET-3 2
+1 68361U 26061B   26336.24995695  .00004457  00000+0  20998-3 0  9998
+2 68361  82.2915 199.3112 0002974  65.8338 294.3207 15.19277096 39167
+RASSVET-3 3
+1 68362U 26061C   26336.09877312  .00002973  00000+0  13949-3 0  9996
+2 68362  82.2954 203.0442 0000888 109.2628 250.8702 15.19302499 38923
+RASSVET-3 5
+1 68364U 26061E   26336.10523121  .00003336  00000+0  15657-3 0  9998
+2 68364  82.2961 203.8838 0003474 154.0603 206.0806 15.19321674 38873
+RASSVET-3 6
+1 68365U 26061F   26336.30070487  .00002346  00000+0  10971-3 0  9997
+2 68365  82.2938 203.3023 0000858 170.5894 189.5356 15.19320085 38923
+RASSVET-3 7
+1 68366U 26061G   26336.10099913  .00008273  00000+0  39036-3 0  9999
+2 68366  82.2938 202.8476 0000866 138.7002 221.4298 15.19324282 38931
+RASSVET-3 8
+1 68367U 26061H   26336.24787884  .00002499  00000+0  11690-3 0  9996
+2 68367  82.2917 200.1191 0002376 102.2784 257.8716 15.19338397 39116
+RASSVET-3 9
+1 68368U 26061J   26336.27209223  .00003601  00000+0  17919-3 0  9992
+2 68368  82.2923 200.9606 0000618 141.3604 218.7673 15.17326099 39061
+RASSVET-3 10
+1 68369U 26061K   26336.25219372  .00001880  00000+0  87571-4 0  9996
+2 68369  82.2853 194.9808 0003890  67.4884 292.6761 15.19331139 39436
+RASSVET-3 11
+1 68370U 26061L   26336.29212783  .00003370  00000+0  15816-3 0  9999
+2 68370  82.2889 190.5455 0000782 102.7733 257.3588 15.19342828 39713
+RASSVET-3 12
+1 68371U 26061M   26336.30498484  .00004925  00000+0  23190-3 0  9997
+2 68371  82.2945 203.3078 0001077 163.1707 196.9563 15.19324465 38921
+RASSVET-3 13
+1 68372U 26061N   26336.30924795  .00005094  00000+0  24014-3 0  9991
+2 68372  82.2956 202.8977 0003335  66.4345 293.7239 15.19280947 38953
+RASSVET-3 14
+1 68373U 26061P   26336.26981330  .00033855  00000+0  20366-3 0  9997
+2 68373  82.2876 186.1783 0005907 204.3130 155.7858 15.77524003 39982
+RASSVET-3 15
+1 68374U 26061Q   26336.24560250  .00004808  00000+0  22629-3 0  9990
+2 68374  82.2946 199.8696 0002704  79.5429 280.6110 15.19329425 39133
+RASSVET-3 16
+1 68375U 26061R   26336.10957233  .00003379  00000+0  15886-3 0  9996
+2 68375  82.2925 201.0622 0002504 107.0824 253.0684 15.19279372 39045
+RASSVET-2-1
+1 59779U 24092G   26322.93634262  .00000180  00000-0  83687-4 0  9998
+2 59779  98.6876  88.3295 0013013  94.9200 265.3470 14.31893895132091
+RASSVET-1 (OBJECT D)
+1 57169U 23091D   26330.94622780  .00003954  00000-0  15446-3 0  9999
+2 57169  97.4919  32.2336 0008044 247.2942 112.7447 15.26448394188878`;
+
+    const OBS_POINTS = {
+      Kyiv: { name: "Київ", lat: 50.4501, lon: 30.5234, altKm: 0.18 },
+      Dnipro: { name: "Дніпро", lat: 48.4647, lon: 35.0462, altKm: 0.10 },
+      Poltava: { name: "Полтава", lat: 49.5883, lon: 34.5514, altKm: 0.15 },
+      Kursk: { name: "Курщина", lat: 51.7300, lon: 36.1900, altKm: 0.20 },
+      Bryansk: { name: "Брянщина", lat: 53.2521, lon: 34.3717, altKm: 0.20 },
+      Voronezh: { name: "Воронеж", lat: 51.6720, lon: 39.1843, altKm: 0.20 },
+      Taganrog: { name: "Таганрог", lat: 47.2362, lon: 38.8969, altKm: 0.04 }
+    };
+
+    const PALETTE = [
+      "#38bdf8", "#f97316", "#a855f7", "#eab308", "#ec4899",
+      "#14b8a6", "#f43f5e", "#84cc16", "#60a5fa", "#fb923c",
+      "#c084fc", "#facc15", "#2dd4bf", "#fb7185", "#a3e635",
+      "#22d3ee", "#e879f9"
+    ];
+
+    const EARTH_RADIUS_KM = 6371.0;
+
+    const map = L.map("map", { worldCopyJump: true }).setView([50.5, 34.5], 4);
+    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      attribution: "&copy; OpenStreetMap &copy; CARTO",
+      subdomains: "abcd",
+      maxZoom: 18
+    }).addTo(map);
+
+    const pointsLayer = L.layerGroup().addTo(map);
+    Object.entries(OBS_POINTS).forEach(([key, pt]) => {
+      L.circleMarker([pt.lat, pt.lon], {
+        radius: 5,
+        color: "#f8fafc",
+        weight: 1.5,
+        fillColor: "#38bdf8",
+        fillOpacity: 0.9
+      }).addTo(pointsLayer);
+
+      L.marker([pt.lat, pt.lon], {
+        interactive: false,
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="obs-label">${pt.name}</div>`,
+          iconSize: [0, 0],
+          iconAnchor: [-8, 8]
+        })
+      }).addTo(pointsLayer);
+    });
+
+    let satellites = [];
+    let selectedObsKey = "Kyiv";
+    let simTime = new Date();
+    let baseSimTime = new Date(simTime.getTime());
+    let isPlaying = true;
+    let lastFrameMs = performance.now();
+
+    function parseTLEs(text) {
+      const rawLines = text
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean);
+
+      const parsed = [];
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = rawLines[i];
+        if (!line.startsWith("1 ") && !line.startsWith("2 ")) {
+          const l1 = rawLines[i + 1];
+          const l2 = rawLines[i + 2];
+          if (l1 && l1.startsWith("1 ") && l2 && l2.startsWith("2 ")) {
+            parsed.push({ name: line, line1: l1, line2: l2 });
+            i += 2;
+          }
+        } else if (line.startsWith("1 ") && rawLines[i + 1] && rawLines[i + 1].startsWith("2 ")) {
+          const norad = line.substring(2, 7).trim();
+          parsed.push({ name: `SAT ${norad}`, line1: line, line2: rawLines[i + 1] });
+          i += 1;
+        }
+      }
+
+      return parsed.map((item, idx) => {
+        let satrec = null;
+        if (window.satellite && typeof window.satellite.twoline2satrec === "function") {
+          try {
+            satrec = window.satellite.twoline2satrec(item.line1, item.line2);
+          } catch (e) {
+            satrec = null;
+          }
+        }
+        const noradId = item.line1.substring(2, 7).trim();
+        return {
+          id: `${noradId}_${idx}`,
+          noradId,
+          name: item.name,
+          line1: item.line1,
+          line2: item.line2,
+          satrec,
+          color: PALETTE[idx % PALETTE.length],
+          enabled: idx < 3 || item.name.includes("57169") || item.name.includes("59779") || item.name.includes("68362"),
+          marker: null,
+          labelMarker: null,
+          foot0: null,
+          foot5: null,
+          trackPast: null,
+          trackFuture: null
+        };
+      });
+    }
+
+    function getSatState(sat, dateObj) {
+      if (sat.satrec && window.satellite) {
+        const pv = window.satellite.propagate(sat.satrec, dateObj);
+        if (pv && pv.position && typeof pv.position.x === "number") {
+          const gmst = window.satellite.gstime(dateObj);
+          const gd = window.satellite.eciGeodetic(pv.position, gmst);
+          const latDeg = window.satellite.degreesLat(gd.latitude);
+          const lonDeg = window.satellite.degreesLong(gd.longitude);
+          const altKm = gd.height;
+
+          const obs = OBS_POINTS[selectedObsKey];
+          const obsGd = {
+            latitude: window.satellite.radiansLat(obs.lat),
+            longitude: window.satellite.radiansLong(obs.lon),
+            height: obs.altKm
+          };
+          const ecf = window.satellite.eciToEcf(pv.position, gmst);
+          const look = window.satellite.ecfToLookAngles(obsGd, ecf);
+          const azDeg = (window.satellite.degreesLong(look.azimuth) + 360) % 360;
+          const elDeg = window.satellite.degreesLat(look.elevation);
+          const rangeKm = look.rangeSat;
+
+          return { valid: true, lat: latDeg, lon: lonDeg, altKm, azDeg, elDeg, rangeKm };
+        }
+      }
+
+      // Fallback spherical estimate if SGP4 is unavailable
+      const incDeg = parseFloat(sat.line2.substring(8, 16)) || 82.3;
+      const meanRev = parseFloat(sat.line2.substring(52, 63)) || 15.2;
+      const periodMin = 1440 / meanRev;
+      const mins = (dateObj.getTime() - new Date("2026-12-02T00:00:00Z").getTime()) / 60000;
+      const phase = ((mins / periodMin) * 2 * Math.PI) % (2 * Math.PI);
+      const lat = Math.sin(phase) * (incDeg > 90 ? 180 - incDeg : incDeg);
+      let lon = (((phase * 180 / Math.PI) - mins * 0.25) % 360 + 540) % 360 - 180;
+      const altKm = 505;
+
+      const obs = OBS_POINTS[selectedObsKey];
+      const dLat = (lat - obs.lat) * Math.PI / 180;
+      const dLon = (lon - obs.lon) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(obs.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+      const groundDistKm = 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+      const rho = groundDistKm / EARTH_RADIUS_KM;
+      const rSat = EARTH_RADIUS_KM + altKm;
+      const slantKm = Math.sqrt(EARTH_RADIUS_KM ** 2 + rSat ** 2 - 2 * EARTH_RADIUS_KM * rSat * Math.cos(rho));
+      const cosEl = (rSat * Math.sin(rho)) / Math.max(1, slantKm);
+      const elDeg = 90 - Math.acos(Math.max(-1, Math.min(1, cosEl))) * 180 / Math.PI;
+      const y = Math.sin(dLon) * Math.cos(lat * Math.PI / 180);
+      const x = Math.cos(obs.lat * Math.PI / 180) * Math.sin(lat * Math.PI / 180) -
+                Math.sin(obs.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.cos(dLon);
+      const azDeg = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+
+      return { valid: true, lat, lon, altKm, azDeg, elDeg, rangeKm: slantKm };
+    }
+
+    function footprintRing(latDeg, lonDeg, altKm, minElDeg, segments = 64) {
+      const rE = EARTH_RADIUS_KM;
+      const rS = rE + Math.max(200, altKm);
+      const elRad = minElDeg * Math.PI / 180;
+      const cosRho = (rE / rS) * Math.cos(elRad);
+      const centralAngle = Math.max(0.02, Math.acos(Math.max(-1, Math.min(1, cosRho))) - elRad);
+
+      const lat1 = latDeg * Math.PI / 180;
+      const lon1 = lonDeg * Math.PI / 180;
+      const coords = [];
+
+      for (let i = 0; i <= segments; i++) {
+        const brng = (i / segments) * 2 * Math.PI;
+        const sinLat2 = Math.sin(lat1) * Math.cos(centralAngle) +
+                        Math.cos(lat1) * Math.sin(centralAngle) * Math.cos(brng);
+        const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+        const y = Math.sin(brng) * Math.sin(centralAngle) * Math.cos(lat1);
+        const x = Math.cos(centralAngle) - Math.sin(lat1) * Math.sin(lat2);
+        let lon2 = ((lon1 + Math.atan2(y, x)) * 180 / Math.PI + 540) % 360 - 180;
+        coords.push([lat2 * 180 / Math.PI, lon2]);
+      }
+      return coords;
+    }
+
+    function splitAntimeridianSegments(points) {
+      if (!points.length) return [];
+      const segments = [];
+      let current = [points[0]];
+      for (let i = 1; i < points.length; i++) {
+        const prevLon = current[current.length - 1][1];
+        const curLon = points[i][1];
+        if (Math.abs(curLon - prevLon) > 180) {
+          if (current.length > 1) segments.push(current);
+          current = [points[i]];
+        } else {
+          current.push(points[i]);
+        }
+      }
+      if (current.length > 1) segments.push(current);
+      return segments;
+    }
+
+    function clearSatMapObjects(sat) {
+      [sat.marker, sat.labelMarker, sat.foot0, sat.foot5, sat.trackPast, sat.trackFuture].forEach(layer => {
+        if (layer) map.removeLayer(layer);
+      });
+      sat.marker = null;
+      sat.labelMarker = null;
+      sat.foot0 = null;
+      sat.foot5 = null;
+      sat.trackPast = null;
+      sat.trackFuture = null;
+    }
+
+    function rebuildSatListUI() {
+      const listEl = document.getElementById("satList");
+      document.getElementById("satCount").textContent = satellites.length;
+      document.getElementById("activeObsName").textContent = OBS_POINTS[selectedObsKey].name;
+      listEl.innerHTML = "";
+
+      satellites.forEach(sat => {
+        const div = document.createElement("div");
+        div.className = "sat-item";
+        div.id = `sat-card-${sat.id}`;
+        div.innerHTML = `
+          <div class="sat-top">
+            <label class="sat-name-wrap">
+              <input type="checkbox" ${sat.enabled ? "checked" : ""} data-sat-id="${sat.id}" />
+              <span class="color-dot" style="background:${sat.color}"></span>
+              <span>${sat.name} (${sat.noradId})</span>
+            </label>
+            <span class="badge-vis" id="sat-vis-${sat.id}"></span>
+          </div>
+          <div class="sat-meta" id="sat-meta-${sat.id}">
+            <span>Очікування розрахунку...</span>
+          </div>
+        `;
+        listEl.appendChild(div);
+      });
+
+      listEl.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+        chk.addEventListener("change", (e) => {
+          const target = satellites.find(s => s.id === e.target.dataset.satId);
+          if (target) {
+            target.enabled = e.target.checked;
+            if (!target.enabled) clearSatMapObjects(target);
+            renderFrame();
+          }
+        });
+      });
+    }
+
+    function formatKyivTime(d) {
+      return new Intl.DateTimeFormat("uk-UA", {
+        timeZone: "Europe/Kyiv",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      }).format(d);
+    }
+
+    function formatUtcTime(d) {
+      return d.toISOString().replace("T", " ").substring(0, 19) + " UTC";
+    }
+
+    function renderFrame() {
+      const showTracks = document.getElementById("chkTracks").checked;
+      const showFoot0 = document.getElementById("chkFoot0").checked;
+      const showFoot5 = document.getElementById("chkFoot5").checked;
+      const showPoints = document.getElementById("chkPoints").checked;
+
+      if (showPoints && !map.hasLayer(pointsLayer)) map.addLayer(pointsLayer);
+      if (!showPoints && map.hasLayer(pointsLayer)) map.removeLayer(pointsLayer);
+
+      document.getElementById("timeReadout").innerHTML = `
+        <div><strong>Kyiv (UTC+2):</strong> ${formatKyivTime(simTime)}</div>
+        <div><strong>UTC:</strong> ${formatUtcTime(simTime)}</div>
+      `;
+
+      const diffMin = Math.round((simTime.getTime() - baseSimTime.getTime()) / 60000);
+      const slider = document.getElementById("timeSlider");
+      const clampedOffset = Math.max(Number(slider.min), Math.min(Number(slider.max), diffMin));
+      slider.value = clampedOffset;
+      document.getElementById("offsetLabel").textContent =
+        `${clampedOffset >= 0 ? "+" : ""}${clampedOffset} хв від старту`;
+
+      satellites.forEach(sat => {
+        if (!sat.enabled) {
+          clearSatMapObjects(sat);
+          return;
+        }
+
+        const st = getSatState(sat, simTime);
+        if (!st.valid) return;
+
+        if (showPoints) {
+          if (!sat.marker) {
+            sat.marker = L.circleMarker([st.lat, st.lon], {
+              radius: 6,
+              color: "#ffffff",
+              weight: 1.5,
+              fillColor: sat.color,
+              fillOpacity: 1
+            }).addTo(map);
+          } else {
+            sat.marker.setLatLng([st.lat, st.lon]);
+          }
+
+          if (!sat.labelMarker) {
+            sat.labelMarker = L.marker([st.lat, st.lon], {
+              interactive: false,
+              icon: L.divIcon({
+                className: "",
+                html: `<div class="obs-label" style="border-color:${sat.color}">${sat.name}</div>`,
+                iconSize: [0, 0],
+                iconAnchor: [-10, 6]
+              })
+            }).addTo(map);
+          } else {
+            sat.labelMarker.setLatLng([st.lat, st.lon]);
+          }
+        } else {
+          if (sat.marker) { map.removeLayer(sat.marker); sat.marker = null; }
+          if (sat.labelMarker) { map.removeLayer(sat.labelMarker); sat.labelMarker = null; }
+        }
+
+        if (showFoot0) {
+          const poly0 = footprintRing(st.lat, st.lon, st.altKm, 0, 64);
+          if (!sat.foot0) {
+            sat.foot0 = L.polygon(poly0, {
+              color: sat.color,
+              weight: 1.2,
+              opacity: 0.75,
+              fillColor: sat.color,
+              fillOpacity: 0.08,
+              dashArray: "4 4"
+            }).addTo(map);
+          } else {
+            sat.foot0.setLatLngs(poly0);
+          }
+        } else if (sat.foot0) {
+          map.removeLayer(sat.foot0);
+          sat.foot0 = null;
+        }
+
+        if (showFoot5) {
+          const poly5 = footprintRing(st.lat, st.lon, st.altKm, 5, 64);
+          if (!sat.foot5) {
+            sat.foot5 = L.polygon(poly5, {
+              color: sat.color,
+              weight: 1.5,
+              opacity: 0.9,
+              fillColor: sat.color,
+              fillOpacity: 0.16
+            }).addTo(map);
+          } else {
+            sat.foot5.setLatLngs(poly5);
+          }
+        } else if (sat.foot5) {
+          map.removeLayer(sat.foot5);
+          sat.foot5 = null;
+        }
+
+        if (showTracks) {
+          const pastPts = [];
+          for (let m = -45; m <= 0; m += 1) {
+            const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
+            if (p.valid) pastPts.push([p.lat, p.lon]);
+          }
+          const futPts = [];
+          for (let m = 0; m <= 90; m += 1) {
+            const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
+            if (p.valid) futPts.push([p.lat, p.lon]);
+          }
+
+          const pastSegs = splitAntimeridianSegments(pastPts);
+          const futSegs = splitAntimeridianSegments(futPts);
+
+          if (!sat.trackPast) {
+            sat.trackPast = L.polyline(pastSegs, {
+              color: sat.color,
+              weight: 2,
+              opacity: 0.55,
+              dashArray: "5 5"
+            }).addTo(map);
+          } else {
+            sat.trackPast.setLatLngs(pastSegs);
+          }
+
+          if (!sat.trackFuture) {
+            sat.trackFuture = L.polyline(futSegs, {
+              color: sat.color,
+              weight: 2.5,
+              opacity: 0.95
+            }).addTo(map);
+          } else {
+            sat.trackFuture.setLatLngs(futSegs);
+          }
+        } else {
+          if (sat.trackPast) { map.removeLayer(sat.trackPast); sat.trackPast = null; }
+          if (sat.trackFuture) { map.removeLayer(sat.trackFuture); sat.trackFuture = null; }
+        }
+
+        const card = document.getElementById(`sat-card-${sat.id}`);
+        const visBadge = document.getElementById(`sat-vis-${sat.id}`);
+        const metaEl = document.getElementById(`sat-meta-${sat.id}`);
+
+        if (card && visBadge && metaEl) {
+          const isVis = st.elDeg > 0;
+          card.classList.toggle("visible-now", isVis);
+          visBadge.textContent = isVis ? (st.elDeg >= 5 ? "РОБОЧА ЗОНА (≥5°)" : "ВИДИМИЙ (>0°)") : "";
+          metaEl.innerHTML = `
+            <span>h=${st.altKm.toFixed(0)} км | (${st.lat.toFixed(1)}°, ${st.lon.toFixed(1)}°)</span>
+            <span>Az ${st.azDeg.toFixed(1)}° | El ${st.elDeg.toFixed(1)}° | D ${st.rangeKm.toFixed(0)} км</span>
+          `;
+        }
+      });
+    }
+
+    function tick(nowMs) {
+      const dtSec = Math.min(1.0, (nowMs - lastFrameMs) / 1000);
+      lastFrameMs = nowMs;
+
+      if (isPlaying) {
+        const speed = Number(document.getElementById("speedSelect").value);
+        simTime = new Date(simTime.getTime() + dtSec * speed * 1000);
+        renderFrame();
+      }
+      requestAnimationFrame(tick);
+    }
+
+    function initApp() {
+      const tleBox = document.getElementById("tleInput");
+      tleBox.value = INITIAL_TLE_TEXT;
+      satellites = parseTLEs(INITIAL_TLE_TEXT);
+      rebuildSatListUI();
+      renderFrame();
+
+      const btnPlay = document.getElementById("btnPlay");
+      btnPlay.addEventListener("click", () => {
+        isPlaying = !isPlaying;
+        btnPlay.textContent = isPlaying ? "Пауза" : "Старт";
+        btnPlay.classList.toggle("active", isPlaying);
+        lastFrameMs = performance.now();
+      });
+
+      document.getElementById("btnNow").addEventListener("click", () => {
+        simTime = new Date();
+        baseSimTime = new Date(simTime.getTime());
+        renderFrame();
+      });
+
+      document.getElementById("obsSelect").addEventListener("change", (e) => {
+        selectedObsKey = e.target.value;
+        document.getElementById("activeObsName").textContent = OBS_POINTS[selectedObsKey].name;
+        renderFrame();
+      });
+
+      document.getElementById("timeSlider").addEventListener("input", (e) => {
+        isPlaying = false;
+        btnPlay.textContent = "Старт";
+        btnPlay.classList.remove("active");
+        const offsetMin = Number(e.target.value);
+        simTime = new Date(baseSimTime.getTime() + offsetMin * 60000);
+        renderFrame();
+      });
+
+      document.getElementById("btnStepBack").addEventListener("click", () => {
+        simTime = new Date(simTime.getTime() - 10 * 60000);
+        renderFrame();
+      });
+
+      document.getElementById("btnStepFwd").addEventListener("click", () => {
+        simTime = new Date(simTime.getTime() + 10 * 60000);
+        renderFrame();
+      });
+
+      document.getElementById("btnPreset2228").addEventListener("click", () => {
+        isPlaying = false;
+        btnPlay.textContent = "Старт";
+        btnPlay.classList.remove("active");
+        simTime = new Date("2026-12-02T20:28:15Z");
+        baseSimTime = new Date(simTime.getTime());
+        renderFrame();
+      });
+
+      ["chkTracks", "chkFoot0", "chkFoot5", "chkPoints"].forEach(id => {
+        document.getElementById(id).addEventListener("change", renderFrame);
+      });
+
+      document.getElementById("btnAllSats").addEventListener("click", () => {
+        satellites.forEach(s => { s.enabled = true; });
+        rebuildSatListUI();
+        renderFrame();
+      });
+
+      document.getElementById("btnCore3").addEventListener("click", () => {
+        const coreIds = new Set(["57169", "59779", "68362"]);
+        satellites.forEach(s => { s.enabled = coreIds.has(s.noradId); });
+        rebuildSatListUI();
+        renderFrame();
+      });
+
+      document.getElementById("btnClearSats").addEventListener("click", () => {
+        satellites.forEach(s => { s.enabled = false; });
+        rebuildSatListUI();
+        renderFrame();
+      });
+
+      document.getElementById("btnApplyTle").addEventListener("click", () => {
+        satellites.forEach(clearSatMapObjects);
+        satellites = parseTLEs(tleBox.value);
+        rebuildSatListUI();
+        renderFrame();
+      });
+
+      document.getElementById("btnResetTle").addEventListener("click", () => {
+        tleBox.value = INITIAL_TLE_TEXT;
+        satellites.forEach(clearSatMapObjects);
+        satellites = parseTLEs(INITIAL_TLE_TEXT);
+        rebuildSatListUI();
+        renderFrame();
+      });
+
+      requestAnimationFrame(tick);
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
