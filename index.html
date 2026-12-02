@@ -430,6 +430,17 @@ RASSVET-1 (OBJECT D)
 
     const EARTH_RADIUS_KM = 6371.0;
 
+    function isValidLatLng(lat, lon) {
+      return (
+        Number.isFinite(lat) &&
+        Number.isFinite(lon) &&
+        lat >= -90 &&
+        lat <= 90 &&
+        lon >= -180 &&
+        lon <= 180
+      );
+    }
+
     const map = L.map("map", { worldCopyJump: true }).setView([50.5, 34.5], 4);
     const osmLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
       attribution: "&copy; OpenStreetMap contributors",
@@ -524,34 +535,11 @@ RASSVET-1 (OBJECT D)
       });
     }
 
-    function getSatState(sat, dateObj) {
-      if (sat.satrec && window.satellite) {
-        const pv = window.satellite.propagate(sat.satrec, dateObj);
-        if (pv && pv.position && typeof pv.position.x === "number") {
-          const gmst = window.satellite.gstime(dateObj);
-          const gd = window.satellite.eciGeodetic(pv.position, gmst);
-          const latDeg = window.satellite.degreesLat(gd.latitude);
-          const lonDeg = window.satellite.degreesLong(gd.longitude);
-          const altKm = gd.height;
-
-          const obs = OBS_POINTS[selectedObsKey];
-          const obsGd = {
-            latitude: window.satellite.radiansLat(obs.lat),
-            longitude: window.satellite.radiansLong(obs.lon),
-            height: obs.altKm
-          };
-          const ecf = window.satellite.eciToEcf(pv.position, gmst);
-          const look = window.satellite.ecfToLookAngles(obsGd, ecf);
-          const azDeg = (window.satellite.degreesLong(look.azimuth) + 360) % 360;
-          const elDeg = window.satellite.degreesLat(look.elevation);
-          const rangeKm = look.rangeSat;
-
-          return { valid: true, lat: latDeg, lon: lonDeg, altKm, azDeg, elDeg, rangeKm };
-        }
-      }
-
-      const incDeg = parseFloat(sat.line2.substring(8, 16)) || 82.3;
-      const meanRev = parseFloat(sat.line2.substring(52, 63)) || 15.2;
+    function getFallbackSatState(sat, dateObj) {
+      const incRaw = parseFloat(sat.line2.substring(8, 16));
+      const incDeg = Number.isFinite(incRaw) ? incRaw : 82.3;
+      const revRaw = parseFloat(sat.line2.substring(52, 63));
+      const meanRev = Number.isFinite(revRaw) && revRaw > 1 && revRaw < 25 ? revRaw : 15.2;
       const periodMin = 1440 / meanRev;
       const mins = (dateObj.getTime() - new Date("2026-12-02T00:00:00Z").getTime()) / 60000;
       const phase = ((mins / periodMin) * 2 * Math.PI) % (2 * Math.PI);
@@ -559,22 +547,89 @@ RASSVET-1 (OBJECT D)
       let lon = (((phase * 180 / Math.PI) - mins * 0.25) % 360 + 540) % 360 - 180;
       const altKm = 505;
 
-      const obs = OBS_POINTS[selectedObsKey];
+      const obs = OBS_POINTS[selectedObsKey] || OBS_POINTS.Kyiv;
       const dLat = (lat - obs.lat) * Math.PI / 180;
       const dLon = (lon - obs.lon) * Math.PI / 180;
-      const a = Math.sin(dLat / 2) ** 2 + Math.cos(obs.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-      const groundDistKm = 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(obs.lat * Math.PI / 180) *
+          Math.cos(lat * Math.PI / 180) *
+          Math.sin(dLon / 2) ** 2;
+      const groundDistKm = 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(Math.max(0, a))));
       const rho = groundDistKm / EARTH_RADIUS_KM;
       const rSat = EARTH_RADIUS_KM + altKm;
-      const slantKm = Math.sqrt(EARTH_RADIUS_KM ** 2 + rSat ** 2 - 2 * EARTH_RADIUS_KM * rSat * Math.cos(rho));
+      const slantKm = Math.sqrt(
+        Math.max(1, EARTH_RADIUS_KM ** 2 + rSat ** 2 - 2 * EARTH_RADIUS_KM * rSat * Math.cos(rho))
+      );
       const cosEl = (rSat * Math.sin(rho)) / Math.max(1, slantKm);
       const elDeg = 90 - Math.acos(Math.max(-1, Math.min(1, cosEl))) * 180 / Math.PI;
       const y = Math.sin(dLon) * Math.cos(lat * Math.PI / 180);
-      const x = Math.cos(obs.lat * Math.PI / 180) * Math.sin(lat * Math.PI / 180) -
-                Math.sin(obs.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.cos(dLon);
+      const x =
+        Math.cos(obs.lat * Math.PI / 180) * Math.sin(lat * Math.PI / 180) -
+        Math.sin(obs.lat * Math.PI / 180) * Math.cos(lat * Math.PI / 180) * Math.cos(dLon);
       const azDeg = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 
-      return { valid: true, lat, lon, altKm, azDeg, elDeg, rangeKm: slantKm };
+      if (!isValidLatLng(lat, lon) || !Number.isFinite(altKm) || !Number.isFinite(elDeg)) {
+        return { valid: false };
+      }
+
+      return {
+        valid: true,
+        lat,
+        lon,
+        altKm,
+        azDeg: Number.isFinite(azDeg) ? azDeg : 0,
+        elDeg,
+        rangeKm: Number.isFinite(slantKm) ? slantKm : 0
+      };
+    }
+
+    function getSatState(sat, dateObj) {
+      if (sat.satrec && window.satellite) {
+        try {
+          const pv = window.satellite.propagate(sat.satrec, dateObj);
+          if (
+            pv &&
+            pv.position &&
+            typeof pv.position.x === "number" &&
+            Number.isFinite(pv.position.x) &&
+            Number.isFinite(pv.position.y) &&
+            Number.isFinite(pv.position.z)
+          ) {
+            const gmst = window.satellite.gstime(dateObj);
+            const gd = window.satellite.eciGeodetic(pv.position, gmst);
+            const latDeg = window.satellite.degreesLat(gd.latitude);
+            const lonDeg = window.satellite.degreesLong(gd.longitude);
+            const altKm = gd.height;
+
+            const obs = OBS_POINTS[selectedObsKey] || OBS_POINTS.Kyiv;
+            const obsGd = {
+              latitude: window.satellite.radiansLat(obs.lat),
+              longitude: window.satellite.radiansLong(obs.lon),
+              height: obs.altKm
+            };
+            const ecf = window.satellite.eciToEcf(pv.position, gmst);
+            const look = window.satellite.ecfToLookAngles(obsGd, ecf);
+            const azDeg = (window.satellite.degreesLong(look.azimuth) + 360) % 360;
+            const elDeg = window.satellite.degreesLat(look.elevation);
+            const rangeKm = look.rangeSat;
+
+            if (
+              isValidLatLng(latDeg, lonDeg) &&
+              Number.isFinite(altKm) &&
+              Number.isFinite(elDeg) &&
+              Number.isFinite(azDeg) &&
+              Number.isFinite(rangeKm)
+            ) {
+              return { valid: true, lat: latDeg, lon: lonDeg, altKm, azDeg, elDeg, rangeKm };
+            }
+          }
+        } catch (e) {
+          // Fall back to spherical approximation below
+        }
+      }
+
+      return getFallbackSatState(sat, dateObj);
     }
 
     function footprintRing(latDeg, lonDeg, altKm, minElDeg, segments = 64) {
@@ -590,13 +645,17 @@ RASSVET-1 (OBJECT D)
 
       for (let i = 0; i <= segments; i++) {
         const brng = (i / segments) * 2 * Math.PI;
-        const sinLat2 = Math.sin(lat1) * Math.cos(centralAngle) +
-                        Math.cos(lat1) * Math.sin(centralAngle) * Math.cos(brng);
+        const sinLat2 =
+          Math.sin(lat1) * Math.cos(centralAngle) +
+          Math.cos(lat1) * Math.sin(centralAngle) * Math.cos(brng);
         const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
         const y = Math.sin(brng) * Math.sin(centralAngle) * Math.cos(lat1);
         const x = Math.cos(centralAngle) - Math.sin(lat1) * Math.sin(lat2);
         let lon2 = ((lon1 + Math.atan2(y, x)) * 180 / Math.PI + 540) % 360 - 180;
-        coords.push([lat2 * 180 / Math.PI, lon2]);
+        const outLat = lat2 * 180 / Math.PI;
+        if (isValidLatLng(outLat, lon2)) {
+          coords.push([outLat, lon2]);
+        }
       }
       return coords;
     }
@@ -621,7 +680,11 @@ RASSVET-1 (OBJECT D)
 
     function clearSatMapObjects(sat) {
       [sat.marker, sat.labelMarker, sat.foot0, sat.foot5, sat.trackPast, sat.trackFuture].forEach(layer => {
-        if (layer) map.removeLayer(layer);
+        if (layer) {
+          try {
+            map.removeLayer(layer);
+          } catch (e) {}
+        }
       });
       sat.marker = null;
       sat.labelMarker = null;
@@ -707,134 +770,145 @@ RASSVET-1 (OBJECT D)
         `${clampedOffset >= 0 ? "+" : ""}${clampedOffset} хв від старту`;
 
       satellites.forEach(sat => {
-        if (!sat.enabled) {
-          clearSatMapObjects(sat);
-          return;
-        }
+        try {
+          if (!sat.enabled) {
+            clearSatMapObjects(sat);
+            return;
+          }
 
-        const st = getSatState(sat, simTime);
-        if (!st.valid) return;
+          const st = getSatState(sat, simTime);
+          if (!st || !st.valid || !isValidLatLng(st.lat, st.lon)) {
+            clearSatMapObjects(sat);
+            return;
+          }
 
-        if (showPoints) {
-          if (!sat.marker) {
-            sat.marker = L.circleMarker([st.lat, st.lon], {
-              radius: 6,
-              color: "#ffffff",
-              weight: 1.5,
-              fillColor: sat.color,
-              fillOpacity: 1
-            }).addTo(map);
+          if (showPoints) {
+            if (!sat.marker) {
+              sat.marker = L.circleMarker([st.lat, st.lon], {
+                radius: 6,
+                color: "#ffffff",
+                weight: 1.5,
+                fillColor: sat.color,
+                fillOpacity: 1
+              }).addTo(map);
+            } else {
+              sat.marker.setLatLng([st.lat, st.lon]);
+            }
+
+            if (!sat.labelMarker) {
+              sat.labelMarker = L.marker([st.lat, st.lon], {
+                interactive: false,
+                icon: L.divIcon({
+                  className: "",
+                  html: `<div class="obs-label" style="border-color:${sat.color}">${sat.name}</div>`,
+                  iconSize: [0, 0],
+                  iconAnchor: [-10, 6]
+                })
+              }).addTo(map);
+            } else {
+              sat.labelMarker.setLatLng([st.lat, st.lon]);
+            }
           } else {
-            sat.marker.setLatLng([st.lat, st.lon]);
+            if (sat.marker) { map.removeLayer(sat.marker); sat.marker = null; }
+            if (sat.labelMarker) { map.removeLayer(sat.labelMarker); sat.labelMarker = null; }
           }
 
-          if (!sat.labelMarker) {
-            sat.labelMarker = L.marker([st.lat, st.lon], {
-              interactive: false,
-              icon: L.divIcon({
-                className: "",
-                html: `<div class="obs-label" style="border-color:${sat.color}">${sat.name}</div>`,
-                iconSize: [0, 0],
-                iconAnchor: [-10, 6]
-              })
-            }).addTo(map);
+          if (showFoot0) {
+            const poly0 = footprintRing(st.lat, st.lon, st.altKm, 0, 64);
+            if (poly0.length >= 3) {
+              if (!sat.foot0) {
+                sat.foot0 = L.polygon(poly0, {
+                  color: sat.color,
+                  weight: 1.2,
+                  opacity: 0.75,
+                  fillColor: sat.color,
+                  fillOpacity: 0.08,
+                  dashArray: "4 4"
+                }).addTo(map);
+              } else {
+                sat.foot0.setLatLngs(poly0);
+              }
+            }
+          } else if (sat.foot0) {
+            map.removeLayer(sat.foot0);
+            sat.foot0 = null;
+          }
+
+          if (showFoot5) {
+            const poly5 = footprintRing(st.lat, st.lon, st.altKm, 5, 64);
+            if (poly5.length >= 3) {
+              if (!sat.foot5) {
+                sat.foot5 = L.polygon(poly5, {
+                  color: sat.color,
+                  weight: 1.5,
+                  opacity: 0.9,
+                  fillColor: sat.color,
+                  fillOpacity: 0.16
+                }).addTo(map);
+              } else {
+                sat.foot5.setLatLngs(poly5);
+              }
+            }
+          } else if (sat.foot5) {
+            map.removeLayer(sat.foot5);
+            sat.foot5 = null;
+          }
+
+          if (showTracks) {
+            const pastPts = [];
+            for (let m = -45; m <= 0; m += 1) {
+              const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
+              if (p && p.valid && isValidLatLng(p.lat, p.lon)) pastPts.push([p.lat, p.lon]);
+            }
+            const futPts = [];
+            for (let m = 0; m <= 90; m += 1) {
+              const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
+              if (p && p.valid && isValidLatLng(p.lat, p.lon)) futPts.push([p.lat, p.lon]);
+            }
+
+            const pastSegs = splitAntimeridianSegments(pastPts);
+            const futSegs = splitAntimeridianSegments(futPts);
+
+            if (!sat.trackPast) {
+              sat.trackPast = L.polyline(pastSegs, {
+                color: sat.color,
+                weight: 2,
+                opacity: 0.55,
+                dashArray: "5 5"
+              }).addTo(map);
+            } else {
+              sat.trackPast.setLatLngs(pastSegs);
+            }
+
+            if (!sat.trackFuture) {
+              sat.trackFuture = L.polyline(futSegs, {
+                color: sat.color,
+                weight: 2.5,
+                opacity: 0.95
+              }).addTo(map);
+            } else {
+              sat.trackFuture.setLatLngs(futSegs);
+            }
           } else {
-            sat.labelMarker.setLatLng([st.lat, st.lon]);
-          }
-        } else {
-          if (sat.marker) { map.removeLayer(sat.marker); sat.marker = null; }
-          if (sat.labelMarker) { map.removeLayer(sat.labelMarker); sat.labelMarker = null; }
-        }
-
-        if (showFoot0) {
-          const poly0 = footprintRing(st.lat, st.lon, st.altKm, 0, 64);
-          if (!sat.foot0) {
-            sat.foot0 = L.polygon(poly0, {
-              color: sat.color,
-              weight: 1.2,
-              opacity: 0.75,
-              fillColor: sat.color,
-              fillOpacity: 0.08,
-              dashArray: "4 4"
-            }).addTo(map);
-          } else {
-            sat.foot0.setLatLngs(poly0);
-          }
-        } else if (sat.foot0) {
-          map.removeLayer(sat.foot0);
-          sat.foot0 = null;
-        }
-
-        if (showFoot5) {
-          const poly5 = footprintRing(st.lat, st.lon, st.altKm, 5, 64);
-          if (!sat.foot5) {
-            sat.foot5 = L.polygon(poly5, {
-              color: sat.color,
-              weight: 1.5,
-              opacity: 0.9,
-              fillColor: sat.color,
-              fillOpacity: 0.16
-            }).addTo(map);
-          } else {
-            sat.foot5.setLatLngs(poly5);
-          }
-        } else if (sat.foot5) {
-          map.removeLayer(sat.foot5);
-          sat.foot5 = null;
-        }
-
-        if (showTracks) {
-          const pastPts = [];
-          for (let m = -45; m <= 0; m += 1) {
-            const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
-            if (p.valid) pastPts.push([p.lat, p.lon]);
-          }
-          const futPts = [];
-          for (let m = 0; m <= 90; m += 1) {
-            const p = getSatState(sat, new Date(simTime.getTime() + m * 60000));
-            if (p.valid) futPts.push([p.lat, p.lon]);
+            if (sat.trackPast) { map.removeLayer(sat.trackPast); sat.trackPast = null; }
+            if (sat.trackFuture) { map.removeLayer(sat.trackFuture); sat.trackFuture = null; }
           }
 
-          const pastSegs = splitAntimeridianSegments(pastPts);
-          const futSegs = splitAntimeridianSegments(futPts);
+          const card = document.getElementById(`sat-card-${sat.id}`);
+          const visBadge = document.getElementById(`sat-vis-${sat.id}`);
+          const metaEl = document.getElementById(`sat-meta-${sat.id}`);
 
-          if (!sat.trackPast) {
-            sat.trackPast = L.polyline(pastSegs, {
-              color: sat.color,
-              weight: 2,
-              opacity: 0.55,
-              dashArray: "5 5"
-            }).addTo(map);
-          } else {
-            sat.trackPast.setLatLngs(pastSegs);
+          if (card && visBadge && metaEl) {
+            const isVis = st.elDeg > 0;
+            card.classList.toggle("visible-now", isVis);
+            visBadge.textContent = isVis ? (st.elDeg >= 5 ? "РОБОЧА ЗОНА (≥5°)" : "ВИДИМИЙ (>0°)") : "";
+            metaEl.innerHTML = `
+              <span>h=${st.altKm.toFixed(0)} км | (${st.lat.toFixed(1)}°, ${st.lon.toFixed(1)}°)</span>
+              <span>Az ${st.azDeg.toFixed(1)}° | El ${st.elDeg.toFixed(1)}° | D ${st.rangeKm.toFixed(0)} км</span>
+            `;
           }
-
-          if (!sat.trackFuture) {
-            sat.trackFuture = L.polyline(futSegs, {
-              color: sat.color,
-              weight: 2.5,
-              opacity: 0.95
-            }).addTo(map);
-          } else {
-            sat.trackFuture.setLatLngs(futSegs);
-          }
-        } else {
-          if (sat.trackPast) { map.removeLayer(sat.trackPast); sat.trackPast = null; }
-          if (sat.trackFuture) { map.removeLayer(sat.trackFuture); sat.trackFuture = null; }
-        }
-
-        const card = document.getElementById(`sat-card-${sat.id}`);
-        const visBadge = document.getElementById(`sat-vis-${sat.id}`);
-        const metaEl = document.getElementById(`sat-meta-${sat.id}`);
-
-        if (card && visBadge && metaEl) {
-          const isVis = st.elDeg > 0;
-          card.classList.toggle("visible-now", isVis);
-          visBadge.textContent = isVis ? (st.elDeg >= 5 ? "РОБОЧА ЗОНА (≥5°)" : "ВИДИМИЙ (>0°)") : "";
-          metaEl.innerHTML = `
-            <span>h=${st.altKm.toFixed(0)} км | (${st.lat.toFixed(1)}°, ${st.lon.toFixed(1)}°)</span>
-            <span>Az ${st.azDeg.toFixed(1)}° | El ${st.elDeg.toFixed(1)}° | D ${st.rangeKm.toFixed(0)} км</span>
-          `;
+        } catch (err) {
+          console.warn(`Помилка рендеру супутника ${sat.name}:`, err);
         }
       });
     }
