@@ -279,6 +279,10 @@
     <div class="controls">
       <button id="btnPlay" class="active">Пауза</button>
       <button id="btnNow">Зараз</button>
+      <select id="basemapSelect" title="Підкладка карти">
+        <option value="osm" selected>OpenStreetMap</option>
+        <option value="esri">Esri World Imagery (супутник)</option>
+      </select>
       <select id="speedSelect" title="Швидкість анімації">
         <option value="1">1x (реальний час)</option>
         <option value="15">15x</option>
@@ -401,8 +405,8 @@ RASSVET-3 16
 1 68375U 26061R   26336.10957233  .00003379  00000+0  15886-3 0  9996
 2 68375  82.2925 201.0622 0002504 107.0824 253.0684 15.19279372 39045
 RASSVET-2-1
-1 59779U 24092G   26322.93634262  .00000180  00000-0  83687-4 0  9998
-2 59779  98.6876  88.3295 0013013  94.9200 265.3470 14.31893895132091
+1 59779U 24092G   26322.93634262  .00000180  00000-0  83687-4 0  9999
+2 59779  98.6876  88.3295 0013013  94.9200 265.3470 14.31893895132093
 RASSVET-1 (OBJECT D)
 1 57169U 23091D   26330.94622780  .00003954  00000-0  15446-3 0  9999
 2 57169  97.4919  32.2336 0008044 247.2942 112.7447 15.26448394188878`;
@@ -427,11 +431,18 @@ RASSVET-1 (OBJECT D)
     const EARTH_RADIUS_KM = 6371.0;
 
     const map = L.map("map", { worldCopyJump: true }).setView([50.5, 34.5], 4);
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
-      subdomains: "abcd",
+    const osmLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors",
       maxZoom: 18
-    }).addTo(map);
+    });
+    const esriLayer = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      {
+        attribution: "Tiles &copy; Esri",
+        maxZoom: 18
+      }
+    );
+    let activeBasemap = osmLayer.addTo(map);
 
     const pointsLayer = L.layerGroup().addTo(map);
     Object.entries(OBS_POINTS).forEach(([key, pt]) => {
@@ -539,7 +550,6 @@ RASSVET-1 (OBJECT D)
         }
       }
 
-      // Fallback spherical estimate if SGP4 is unavailable
       const incDeg = parseFloat(sat.line2.substring(8, 16)) || 82.3;
       const meanRev = parseFloat(sat.line2.substring(52, 63)) || 15.2;
       const periodMin = 1440 / meanRev;
@@ -860,6 +870,14 @@ RASSVET-1 (OBJECT D)
         simTime = new Date();
         baseSimTime = new Date(simTime.getTime());
         renderFrame();
+      });
+
+      document.getElementById("basemapSelect").addEventListener("change", (e) => {
+        if (activeBasemap && map.hasLayer(activeBasemap)) {
+          map.removeLayer(activeBasemap);
+        }
+        activeBasemap = e.target.value === "esri" ? esriLayer : osmLayer;
+        activeBasemap.addTo(map);
       });
 
       document.getElementById("obsSelect").addEventListener("change", (e) => {
